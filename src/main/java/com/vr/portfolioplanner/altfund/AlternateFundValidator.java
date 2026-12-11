@@ -1,6 +1,7 @@
 package com.vr.portfolioplanner.altfund;
 
 import com.vr.portfolioplanner.compare.FundComparator;
+import com.vr.portfolioplanner.config.ConfigReader;
 import com.vr.portfolioplanner.compare.Mismatch;
 import com.vr.portfolioplanner.compare.MismatchType;
 import com.vr.portfolioplanner.response.model.FundEntry;
@@ -31,9 +32,11 @@ import java.util.stream.Collectors;
  * never guessed. A fetch failure for an orphan's own details makes it
  * {@link MatchType#REQUIRED_DATA_NOT_AVAILABLE} directly.
  *
- * <p>Orphans that category-matching could not resolve at all (no shared
- * {@code category_name} on the other side — <em>not</em> the ambiguous case,
- * which is already resolved above) fall to a narrow, explicit serial/order
+ * <p>A category shared by the SAME number (n &gt; 1) of orphans on both sides is paired one-to-one by
+ * original response order within that category ({@link PairingStrategy#SERIAL_FALLBACK}); unequal group
+ * sizes stay {@code PAIRING_AMBIGUOUS}. Orphans with no shared category fall through to
+ * MISSING/EXTRA unless the legacy, opt-in cross-category fallback is enabled (see
+ * {@link #crossCategorySerialFallbackEnabled()}), in which case they fall to a narrow, explicit serial/order
  * fallback: when, and only when, API-1's total fund count equals API-2's total
  * fund count AND the still-unresolved counts on both sides are equal, they are
  * paired strictly by original response order/position (never re-sorted) —
@@ -59,12 +62,35 @@ public final class AlternateFundValidator {
     private static final String RULE3_NAME = "Rule 3 - Index Fund";
     private static final String RULE4_NAME = "Rule 4 - Good+NotAnalystPick+1/2/3-Star";
     private static final String RULE5_NAME = "Rule 5 - Analyst's Choice+Watchlisted";
+    /** Which API-side the data behind each rule's inputs belongs to (all rules validate the API-1 alternate; Rule 3 also reads API-2). */
+    private static final String[] RULE_SOURCE_API = {"API-1", "API-1", "API-1/API-2", "API-1", "API-1"};
 
     private AlternateFundValidator() {}
 
     // -------------------------------------------------------------------------
     // Public entry point
     // -------------------------------------------------------------------------
+
+    /**
+     * Legacy behaviour, OFF by default: pair orphans that share NO category_name with any counterpart
+     * purely by response position when the totals match. That treats unrelated-category funds as
+     * alternates only to make counts line up, so it is opt-in via
+     * {@code altfund.serial.fallback.across.categories=true}. The duplicate-category (same category,
+     * equal group sizes) serial pairing is always on.
+     */
+    private static volatile Boolean crossCategorySerialOverride;
+
+    static boolean crossCategorySerialFallbackEnabled() {
+        Boolean o = crossCategorySerialOverride;
+        if (o != null) return o;
+        return Boolean.parseBoolean(ConfigReader.getInstance()
+            .get("altfund.serial.fallback.across.categories", "false").trim());
+    }
+
+    /** Test-only seam; pass {@code null} to restore the configured value. */
+    public static void setCrossCategorySerialFallbackForTest(Boolean enabled) {
+        crossCategorySerialOverride = enabled;
+    }
 
     /** Whether a pending pair was formed by category_name matching or the serial fallback. */
     enum PairingMethod { CATEGORY, SERIAL }
@@ -121,28 +147,35 @@ public final class AlternateFundValidator {
             List<String> list1 = byCategory1.get(category);
             List<String> list2 = byCategory2.get(category);
 
-            if (list1.size() == 1 && list2.size() == 1) {
-                uniquePairs.add(new PendingPair(list2.get(0), list1.get(0), PairingMethod.CATEGORY));
-                outcome.consumedApi1.add(list1.get(0));
-                outcome.consumedApi2.add(list2.get(0));
-                log.info("[{}] ALTERNATE PAIRING DECISION — category_name='{}': API-2 original={} "
-                        + "<-> API-1 alternate={} (unique candidate on both sides, method=CATEGORY)",
-                    testCaseId, category, list2.get(0), list1.get(0));
+            if (list1.size() == list2.size()) {
+                // 1:1 is a unique CATEGORY pair. n:n (n > 1) is a duplicate-category group that
+                // category_name alone cannot resolve, but it is provably one-to-one by count and
+                // stays inside one category, so it is paired by original response order (SERIAL).
+                PairingMethod method = list1.size() == 1 ? PairingMethod.CATEGORY : PairingMethod.SERIAL;
+                for (int i = 0; i < list1.size(); i++) {
+                    uniquePairs.add(new PendingPair(list2.get(i), list1.get(i), method));
+                    outcome.consumedApi1.add(list1.get(i));
+                    outcome.consumedApi2.add(list2.get(i));
+                    log.info("[{}] ALTERNATE PAIRING DECISION — category_name='{}': API-2 original={} "
+                            + "<-> API-1 alternate={} (method={}{})",
+                        testCaseId, category, list2.get(i), list1.get(i), method,
+                        method == PairingMethod.SERIAL
+                            ? ", duplicate category, " + list1.size() + ":" + list2.size()
+                              + " by response order, serial " + serial1.get(list1.get(i))
+                              + "<->" + serial2.get(list2.get(i))
+                            : "");
+                }
             } else {
                 String reason = String.format(
-                    "%d candidate(s) on API-1 side / %d candidate(s) on API-2 side share category_name '%s'",
-                    list1.size(), list2.size(), category);
+                    "%d candidate(s) on API-1 side %s / %d candidate(s) on API-2 side %s share category_name '%s' "
+                    + "and cannot be paired one-to-one",
+                    list1.size(), list1, list2.size(), list2, category);
                 log.info("[{}] ALTERNATE PAIRING DECISION — category_name='{}': PAIRING_AMBIGUOUS — "
-                        + "api1Candidates={} api2Candidates={} (not consumed until resolved)",
+                        + "api1Candidates={} api2Candidates={}",
                     testCaseId, category, list1, list2);
-                for (String planId : list1) {
-                    emitAmbiguous(testCaseId, outcome, unmatched1.get(planId), category, reason, true);
-                    outcome.consumedApi1.add(planId);
-                }
-                for (String planId : list2) {
-                    emitAmbiguous(testCaseId, outcome, unmatched2.get(planId), category, reason, false);
-                    outcome.consumedApi2.add(planId);
-                }
+                emitAmbiguousGroup(testCaseId, outcome, category, reason, list1, list2, unmatched1, unmatched2);
+                outcome.consumedApi1.addAll(list1);
+                outcome.consumedApi2.addAll(list2);
             }
         }
 
@@ -158,6 +191,7 @@ public final class AlternateFundValidator {
             .filter(id -> !outcome.consumedApi2.contains(id)).collect(Collectors.toList());
 
         if (!remaining1.isEmpty() && !remaining2.isEmpty()
+                && crossCategorySerialFallbackEnabled()
                 && totalApi1Count == totalApi2Count
                 && remaining1.size() == remaining2.size()) {
             log.info("[{}] SERIAL FALLBACK ELIGIBLE — {} fund(s) per side left unresolved by "
@@ -179,10 +213,12 @@ public final class AlternateFundValidator {
                     serial2.get(api2PlanId), api2PlanId, f2.getPlanName());
             }
         } else if (!remaining1.isEmpty() || !remaining2.isEmpty()) {
-            log.info("[{}] SERIAL FALLBACK NOT ELIGIBLE — api1Remaining={} api2Remaining={} "
-                    + "api1Total={} api2Total={} (counts must all line up for fallback pairing; "
-                    + "these fall through to MISSING_FIELD/EXTRA_FIELD)",
-                testCaseId, remaining1, remaining2, totalApi1Count, totalApi2Count);
+            log.info("[{}] NO PAIRING FOR REMAINING FUNDS — api1Remaining={} api2Remaining={} "
+                    + "api1Total={} api2Total={} crossCategorySerialFallback={} (they share no category_name "
+                    + "with a counterpart, so they are not substitutes; they fall through to "
+                    + "MISSING_FIELD/EXTRA_FIELD)",
+                testCaseId, remaining1, remaining2, totalApi1Count, totalApi2Count,
+                crossCategorySerialFallbackEnabled());
         }
 
         // If a Fund Details fetch failed for any orphan on either side, no remaining unconsumed
@@ -250,12 +286,20 @@ public final class AlternateFundValidator {
             String testCaseId, FundEntry api2Original, FundEntry api1Alternate,
             FundOpinionSnapshot opinion, String opinionFetchError, FundDetailsSnapshot details,
             FundDetailsSnapshot api2Details, PairingMethod pairingMethod) {
+        return evaluateAlternate(testCaseId, api2Original, api1Alternate, opinion, opinionFetchError,
+            details, api2Details, pairingMethod, FundClassificationRules.Config.DEFAULT);
+    }
+
+    static AlternateFundAudit evaluateAlternate(
+            String testCaseId, FundEntry api2Original, FundEntry api1Alternate,
+            FundOpinionSnapshot opinion, String opinionFetchError, FundDetailsSnapshot details,
+            FundDetailsSnapshot api2Details, PairingMethod pairingMethod, FundClassificationRules.Config cfg) {
 
         RuleResult r1 = evaluateRule1(opinion, opinionFetchError);
-        RuleResult r2 = evaluateRule2(details);
-        RuleResult r3 = evaluateRule3(api2Details.getCategoryName(), details.getCategoryName());
-        RuleResult r4 = evaluateRule4(opinion, opinionFetchError, details);
-        RuleResult r5 = evaluateRule5(opinion, opinionFetchError);
+        RuleResult r2 = evaluateRule2(details, cfg);
+        RuleResult r3 = evaluateRule3(api2Original.getPlanName(), api2Details.getCategoryName(), details.getCategoryName());
+        RuleResult r4 = evaluateRule4(opinion, opinionFetchError, details, cfg);
+        RuleResult r5 = evaluateRule5(opinion, opinionFetchError, cfg);
 
         List<RuleResult> rules = List.of(r1, r2, r3, r4, r5);
         List<String> names = List.of(RULE1_NAME, RULE2_NAME, RULE3_NAME, RULE4_NAME, RULE5_NAME);
@@ -287,33 +331,49 @@ public final class AlternateFundValidator {
             }
         }
 
-        return AlternateFundAudit.builder(testCaseId)
+        AlternateFundAudit.Builder audit = AlternateFundAudit.builder(testCaseId)
             .api2Plan(api2Original.getPlanId(), api2Original.getPlanName())
             .api1Plan(api1Alternate.getPlanId(), api1Alternate.getPlanName())
+            .pairingStrategy(serial ? PairingStrategy.SERIAL_FALLBACK : PairingStrategy.CATEGORY_MATCH)
             .matchType(matchType)
             .api1CategoryName(details.getCategoryName())
             .api1Opinion(opinion.getOpinionTypeId(), opinion.getIsAnalystPick(), opinion.getVrRating(), opinion.getTagName())
             .rules(r1, r2, r3, r4, r5)
             .failedCondition(failedCondition.toString())
-            .finalResult(finalResult)
-            .build();
+            .finalResult(finalResult);
+
+        for (int i = 0; i < rules.size(); i++) {
+            if (rules.get(i).getOutcome() == RuleOutcome.REQUIRED_DATA_NOT_AVAILABLE) {
+                String field = rules.get(i).getMissingField();
+                audit.gap(RULE_SOURCE_API[i],
+                    field != null ? field : "(see reason)", names.get(i),
+                    "Supply the missing field/reference value (" + (field != null ? field : "see reason")
+                    + ") from the business owner or Fund Opinion/Fund Details source, then re-run this test case");
+                break;
+            }
+        }
+        return audit.build();
     }
 
-    /** Rule 1 — Opinion: {@code opinion_type_id == 1} means "Good Fund". */
+    /** Rule 1 — Opinion: must be Analyst's Choice ({@code is_analyst_pick=true}) or Good ({@code opinion_type_id=1}). */
     private static RuleResult evaluateRule1(FundOpinionSnapshot opinion, String opinionFetchError) {
         if (opinionFetchError != null) {
-            return RuleResult.dataUnavailable("fund-opinion-data unavailable: " + opinionFetchError);
+            return RuleResult.dataUnavailable("fund-opinion-data unavailable: " + opinionFetchError,
+                "fund-opinion-data response");
         }
         if (!opinion.isFound()) {
             return RuleResult.fail("plan_id not present in fund-opinion-data (no positive opinion)");
         }
+        if (Boolean.TRUE.equals(opinion.getIsAnalystPick())) {
+            return RuleResult.pass("is_analyst_pick=true (Analyst's Choice)");
+        }
         Integer t = opinion.getOpinionTypeId();
         if (t == null) {
-            return RuleResult.dataUnavailable("opinion_type_id missing in fund-opinion-data response");
+            return RuleResult.dataUnavailable("opinion_type_id missing in fund-opinion-data response", "opinion_type_id");
         }
         return t == 1
             ? RuleResult.pass("opinion_type_id=1 (Good Fund)")
-            : RuleResult.fail("opinion_type_id=" + t + " (!= 1)");
+            : RuleResult.fail("opinion_type_id=" + t + " (!= 1) and not Analyst's Choice");
     }
 
     /**
@@ -323,14 +383,16 @@ public final class AlternateFundValidator {
      * to fail specific categories against, not a precondition for evaluating the
      * rule at all, so an empty list simply never fails anything (PASS).
      */
-    private static RuleResult evaluateRule2(FundDetailsSnapshot details) {
+    private static RuleResult evaluateRule2(FundDetailsSnapshot details, FundClassificationRules.Config cfg) {
         String cat = details.getCategoryName();
         if (cat == null) {
-            return RuleResult.dataUnavailable("category_name missing from Fund Details response");
+            return RuleResult.dataUnavailable("category_name missing from Fund Details response", "category_name");
         }
-        return FundClassificationRules.PROHIBITED_CATEGORY_NAMES.contains(cat)
+        return cfg.prohibitedCategoryNames().contains(cat)
             ? RuleResult.fail("category_name '" + cat + "' is a prohibited classification")
-            : RuleResult.pass("category_name '" + cat + "' not prohibited");
+            : RuleResult.pass("category_name '" + cat + "' not in prohibited list"
+                + (cfg.prohibitedCategoryNames().isEmpty()
+                    ? " (NOTE: prohibited-category list is empty/unconfigured — rule not effectively enforced)" : ""));
     }
 
     /**
@@ -339,8 +401,17 @@ public final class AlternateFundValidator {
      * category_name (already on hand from pairing) — there is no model-slot
      * requirement involved.
      */
-    private static RuleResult evaluateRule3(String api2CategoryName, String api1CategoryName) {
+    private static RuleResult evaluateRule3(String api2PlanName, String api2CategoryName, String api1CategoryName) {
         if (!isIndexFundCategory(api2CategoryName)) {
+            // Fund Details exposes only the SEBI category_name (e.g. "Equity: Large Cap" for an index
+            // fund), so a category-name check alone cannot rule an index fund out. If the original's
+            // own name says "Index", NOT_APPLICABLE would be a guess — report the gap instead.
+            if (nameSuggestsIndexFund(api2PlanName)) {
+                return RuleResult.dataUnavailable("API-2 original '" + api2PlanName + "' looks like an Index Fund "
+                    + "by name but its category_name '" + api2CategoryName + "' does not identify it as one; "
+                    + "no authoritative index-fund flag is available to decide this rule",
+                    "index-fund classification (no flag in Fund Details; category_name='" + api2CategoryName + "')");
+            }
             return RuleResult.notApplicable(
                 "API-2 original category_name '" + api2CategoryName + "' is not an Index Fund");
         }
@@ -351,6 +422,11 @@ public final class AlternateFundValidator {
                 + api1CategoryName + "' is not an Index Fund");
     }
 
+    /** Whole-word "index" in a fund name — used only to detect an unresolvable Rule 3, never to classify. */
+    private static boolean nameSuggestsIndexFund(String planName) {
+        return planName != null && planName.toLowerCase().matches(".*\\bindex\\b.*");
+    }
+
     /** Category-name-based Index Fund detection — no separate reference list needed or maintained. */
     private static boolean isIndexFundCategory(String categoryName) {
         return categoryName != null && categoryName.toLowerCase().contains("index");
@@ -358,27 +434,32 @@ public final class AlternateFundValidator {
 
     /** Rule 4 — Good + not Analyst's Choice + 1/2/3-star. No "not-rated" exception applied yet. */
     private static RuleResult evaluateRule4(
-            FundOpinionSnapshot opinion, String opinionFetchError, FundDetailsSnapshot details) {
+            FundOpinionSnapshot opinion, String opinionFetchError, FundDetailsSnapshot details,
+            FundClassificationRules.Config cfg) {
         if (opinionFetchError != null) {
-            return RuleResult.dataUnavailable("fund-opinion-data unavailable: " + opinionFetchError);
+            return RuleResult.dataUnavailable("fund-opinion-data unavailable: " + opinionFetchError, "fund-opinion-data response");
         }
         if (!opinion.isFound() || !Integer.valueOf(1).equals(opinion.getOpinionTypeId())) {
             return RuleResult.notApplicable("fund is not opinion_type_id=1 (Good Fund)");
         }
         Boolean pick = opinion.getIsAnalystPick();
         if (pick == null) {
-            return RuleResult.dataUnavailable("is_analyst_pick missing in fund-opinion-data response");
+            return RuleResult.dataUnavailable("is_analyst_pick missing in fund-opinion-data response", "is_analyst_pick");
         }
         if (Boolean.TRUE.equals(pick)) {
             return RuleResult.pass("is_analyst_pick=true (Analyst's Choice)");
         }
         String category = details.getCategoryName();
-        if (category != null && FundClassificationRules.NOT_RATED_CATEGORY_NAMES.contains(category)) {
+        if (category != null && cfg.notRatedCategoryNames().contains(category)) {
             return RuleResult.notApplicable("category_name '" + category + "' is exempt (not rated)");
         }
         Integer rating = opinion.getVrRating();
         if (rating == null) {
-            return RuleResult.dataUnavailable("vr_rating missing in fund-opinion-data response");
+            // A null rating is exactly what a not-rated category looks like — without the exception
+            // list it cannot be told apart from a genuinely missing value.
+            return RuleResult.dataUnavailable("vr_rating missing in fund-opinion-data response and "
+                + "category_name '" + category + "' is not in the (empty/unconfigured) not-rated exception list",
+                "vr_rating / FundClassificationRules.NOT_RATED_CATEGORY_NAMES");
         }
         return (rating >= 1 && rating <= 3)
             ? RuleResult.fail("Good fund, not Analyst's Choice, vr_rating=" + rating + " (1-3 star)")
@@ -393,9 +474,10 @@ public final class AlternateFundValidator {
      * — only a non-null {@code tag_name} whose meaning can't be resolved (because
      * {@link FundClassificationRules#WATCHLIST_TAG_VALUE} isn't configured yet) falls back to that.
      */
-    private static RuleResult evaluateRule5(FundOpinionSnapshot opinion, String opinionFetchError) {
+    private static RuleResult evaluateRule5(FundOpinionSnapshot opinion, String opinionFetchError,
+                                            FundClassificationRules.Config cfg) {
         if (opinionFetchError != null) {
-            return RuleResult.dataUnavailable("fund-opinion-data unavailable: " + opinionFetchError);
+            return RuleResult.dataUnavailable("fund-opinion-data unavailable: " + opinionFetchError, "fund-opinion-data response");
         }
         Boolean pick = opinion.getIsAnalystPick();
         if (!Boolean.TRUE.equals(pick)) {
@@ -403,13 +485,20 @@ public final class AlternateFundValidator {
         }
         String tag = opinion.getTagName();
         if (tag == null) {
-            return RuleResult.pass("Analyst's Choice fund is not watchlisted");
+            return RuleResult.pass("Analyst's Choice fund is not watchlisted (tag_name=null)");
         }
-        if (FundClassificationRules.WATCHLIST_TAG_VALUE == null) {
+        if (tag.isBlank()) {
+            // A blank tag carries no label, so it cannot equal ANY watchlist value — it is "no tag",
+            // independent of what the exact WATCHLISTED string turns out to be. (Business owner
+            // should still confirm that "" and null are interchangeable in the Fund Opinion contract.)
+            return RuleResult.pass("Analyst's Choice fund has a blank tag_name (no tag, so not watchlisted)");
+        }
+        if (cfg.watchlistTagValue() == null) {
             return RuleResult.dataUnavailable(
-                "tag_name='" + tag + "' present but exact WATCHLIST value not configured");
+                "tag_name='" + tag + "' present but exact WATCHLIST value not configured",
+                "FundClassificationRules.WATCHLIST_TAG_VALUE (exact tag_name meaning WATCHLISTED)");
         }
-        return FundClassificationRules.WATCHLIST_TAG_VALUE.equalsIgnoreCase(tag)
+        return cfg.watchlistTagValue().equalsIgnoreCase(tag)
             ? RuleResult.fail("Analyst's Choice fund is watchlisted")
             : RuleResult.pass("tag_name='" + tag + "' does not indicate watchlist");
     }
@@ -433,7 +522,10 @@ public final class AlternateFundValidator {
                 AlternateFundAudit.Builder b = AlternateFundAudit.builder(testCaseId)
                     .matchType(MatchType.REQUIRED_DATA_NOT_AVAILABLE)
                     .failedCondition(reason)
-                    .finalResult("REQUIRED_DATA_NOT_AVAILABLE");
+                    .finalResult("REQUIRED_DATA_NOT_AVAILABLE")
+                    .gap(isApi1Side ? "API-1" : "API-2", "category_name (Fund Details plan_id=" + planId + ")",
+                        "Pairing (Fund Details lookup)",
+                        "Check the Fund Details endpoint/QA availability for this plan_id and re-run");
                 if (isApi1Side) b.api1Plan(planId, fund.getPlanName());
                 else            b.api2Plan(planId, fund.getPlanName());
                 outcome.audits.add(b.build());
@@ -456,32 +548,52 @@ public final class AlternateFundValidator {
         }
     }
 
-    private static void emitAmbiguous(
-            String testCaseId, PairingOutcome outcome, FundEntry fund,
-            String category, String reason, boolean isApi1Side) {
+    /**
+     * One audit row per fund in the group (so no fund leaves comparison unclassified) but a single
+     * mismatch for the group — they share one root cause and must not be counted three times.
+     */
+    private static void emitAmbiguousGroup(
+            String testCaseId, PairingOutcome outcome, String category, String reason,
+            List<String> api1Ids, List<String> api2Ids,
+            Map<String, FundEntry> unmatched1, Map<String, FundEntry> unmatched2) {
 
-        AlternateFundAudit.Builder b = AlternateFundAudit.builder(testCaseId)
-            .matchType(MatchType.PAIRING_AMBIGUOUS)
-            .api1CategoryName(category)
-            .failedCondition(reason)
-            .finalResult("PAIRING_AMBIGUOUS");
-        if (isApi1Side) b.api1Plan(fund.getPlanId(), fund.getPlanName());
-        else            b.api2Plan(fund.getPlanId(), fund.getPlanName());
-        outcome.audits.add(b.build());
-
-        Mismatch.Builder mb = Mismatch.builder(testCaseId, MismatchType.ALTERNATE_FUND_PAIRING_AMBIGUOUS)
-            .fieldPath("funds_data.data[plan_id=" + fund.getPlanId() + "]")
-            .planId(fund.getPlanId())
-            .message("Cannot uniquely pair plan_id='" + fund.getPlanId() + "' (category_name='"
-                + category + "'): " + reason);
-        if (isApi1Side) {
-            mb.api1Value(fund.getPlanId()).api2Value("(ambiguous)")
-              .api1FundName(fund.getPlanName()).api2FundName("(ambiguous)");
-        } else {
-            mb.api1Value("(ambiguous)").api2Value(fund.getPlanId())
-              .api1FundName("(ambiguous)").api2FundName(fund.getPlanName());
+        String action = "Business owner to confirm which API-1 fund replaces which API-2 fund in category '"
+            + category + "', or supply an authoritative pairing key; not guessed";
+        for (String id : api1Ids) {
+            FundEntry f = unmatched1.get(id);
+            outcome.audits.add(AlternateFundAudit.builder(testCaseId)
+                .api1Plan(f.getPlanId(), f.getPlanName())
+                .matchType(MatchType.PAIRING_AMBIGUOUS)
+                .api1CategoryName(category)
+                .failedCondition(reason)
+                .finalResult("PAIRING_AMBIGUOUS")
+                .gap("API-1/API-2", "category_name", "Pairing (duplicate category)", action)
+                .build());
         }
-        outcome.mismatches.add(mb.build());
+        for (String id : api2Ids) {
+            FundEntry f = unmatched2.get(id);
+            outcome.audits.add(AlternateFundAudit.builder(testCaseId)
+                .api2Plan(f.getPlanId(), f.getPlanName())
+                .matchType(MatchType.PAIRING_AMBIGUOUS)
+                .api1CategoryName(category)
+                .failedCondition(reason)
+                .finalResult("PAIRING_AMBIGUOUS")
+                .gap("API-1/API-2", "category_name", "Pairing (duplicate category)", action)
+                .build());
+        }
+
+        outcome.mismatches.add(Mismatch.builder(testCaseId, MismatchType.ALTERNATE_FUND_PAIRING_AMBIGUOUS)
+            .fieldPath("funds_data.data[category_name=" + category + "]")
+            .api1Value("plan_ids=" + api1Ids)
+            .api2Value("plan_ids=" + api2Ids)
+            .api1FundName(names(api1Ids, unmatched1))
+            .api2FundName(names(api2Ids, unmatched2))
+            .message("PAIRING_AMBIGUOUS category_name='" + category + "': " + reason)
+            .build());
+    }
+
+    private static String names(List<String> ids, Map<String, FundEntry> funds) {
+        return ids.stream().map(id -> funds.get(id).getPlanName()).collect(Collectors.joining(" | "));
     }
 
     private static void emitUnresolvedDueToSiblingFailure(
@@ -493,7 +605,10 @@ public final class AlternateFundValidator {
         AlternateFundAudit.Builder b = AlternateFundAudit.builder(testCaseId)
             .matchType(MatchType.REQUIRED_DATA_NOT_AVAILABLE)
             .failedCondition(reason)
-            .finalResult("REQUIRED_DATA_NOT_AVAILABLE");
+            .finalResult("REQUIRED_DATA_NOT_AVAILABLE")
+            .gap(isApi1Side ? "API-1" : "API-2", "category_name (sibling Fund Details lookup failed)",
+                "Pairing (Fund Details lookup)",
+                "Resolve the failed Fund Details lookup for the sibling plan_id and re-run");
         if (isApi1Side) b.api1Plan(fund.getPlanId(), fund.getPlanName());
         else            b.api2Plan(fund.getPlanId(), fund.getPlanName());
         outcome.audits.add(b.build());

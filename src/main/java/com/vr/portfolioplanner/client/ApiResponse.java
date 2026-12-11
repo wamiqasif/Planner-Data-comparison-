@@ -75,6 +75,16 @@ public final class ApiResponse {
         return new ApiResponse(apiLabel, status, body, timeMs, headers, false, null, requestTimestamp);
     }
 
+    /**
+     * Builds a response from raw parts without a REST Assured {@link Response} — for unit tests and for
+     * replaying recorded exchanges. Behaves exactly like {@link #of} for a completed HTTP exchange.
+     */
+    public static ApiResponse ofRaw(String apiLabel, int statusCode, String body, long responseTimeMs,
+                                    Map<String, String> headers, LocalDateTime requestTimestamp) {
+        return new ApiResponse(apiLabel, statusCode, body == null ? "" : body, responseTimeMs,
+            headers == null ? new LinkedHashMap<>() : new LinkedHashMap<>(headers), false, null, requestTimestamp);
+    }
+
     // -------------------------------------------------------------------------
     // Factory: transport / network error
     // -------------------------------------------------------------------------
@@ -134,6 +144,23 @@ public final class ApiResponse {
      * {@code null} otherwise.
      */
     public String getErrorMessage() { return errorMessage; }
+
+    /**
+     * Server-supplied correlation/request id when the response carries one (case-insensitive header
+     * lookup); empty string otherwise. Lets a 5xx be traced to a backend log line.
+     */
+    public String getCorrelationId() {
+        for (String name : new String[] {"x-request-id", "x-correlation-id", "request-id", "x-amzn-requestid",
+                "x-amzn-trace-id", "traceparent", "x-trace-id"}) {
+            for (Map.Entry<String, String> e : responseHeaders.entrySet()) {
+                if (e.getKey() != null && e.getKey().equalsIgnoreCase(name)
+                        && e.getValue() != null && !e.getValue().isBlank()) {
+                    return e.getValue();
+                }
+            }
+        }
+        return "";
+    }
 
     // Convenience status predicates
     public boolean isSuccess()     { return !networkError && statusCode >= 200 && statusCode < 300; }

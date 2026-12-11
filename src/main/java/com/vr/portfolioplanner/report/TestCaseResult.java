@@ -61,6 +61,17 @@ public final class TestCaseResult {
     /** Alternate-fund validation audit rows for the "Alternate Fund Validation" / "Data Gaps" sheets. */
     private final List<AlternateFundAudit> alternateFundAudits;
 
+    /** Primary root cause of a non-passing row (see {@link RootCause}); "NONE" for a PASS. */
+    private final String rootCause;
+    /** Every root cause present on the row, comma-separated. */
+    private final String rootCauseAll;
+    /** For INVALID_TEST_DATA rows: the offending field, rule and corrective action. */
+    private final String invalidField;
+    private final String invalidReason;
+    /** Response correlation/request id of each API when the server supplied one. */
+    private final String api1CorrelationId;
+    private final String api2CorrelationId;
+
     private TestCaseResult(Builder b) {
         this.testCaseId            = b.testCaseId;
         this.description           = b.description;
@@ -86,6 +97,13 @@ public final class TestCaseResult {
         this.mismatchDetails       = b.mismatchDetails;
         this.mismatches            = Collections.unmodifiableList(b.mismatches);
         this.alternateFundAudits   = Collections.unmodifiableList(b.alternateFundAudits);
+        this.invalidField          = b.invalidField;
+        this.invalidReason         = b.invalidReason;
+        this.api1CorrelationId     = b.api1CorrelationId;
+        this.api2CorrelationId     = b.api2CorrelationId;
+        this.rootCause             = RootCause.classify(b.executionStatus, b.mismatches).name();
+        this.rootCauseAll          = RootCause.allOf(b.executionStatus, b.mismatches).stream()
+            .map(Enum::name).collect(java.util.stream.Collectors.joining(", "));
     }
 
     // ── Getters ──────────────────────────────────────────────────────────────
@@ -114,6 +132,12 @@ public final class TestCaseResult {
     public String        getMismatchDetails()       { return mismatchDetails; }
     public List<Mismatch> getMismatches()           { return mismatches; }
     public List<AlternateFundAudit> getAlternateFundAudits() { return alternateFundAudits; }
+    public String        getRootCause()             { return rootCause; }
+    public String        getRootCauseAll()          { return rootCauseAll; }
+    public String        getInvalidField()          { return invalidField; }
+    public String        getInvalidReason()         { return invalidReason; }
+    public String        getApi1CorrelationId()     { return api1CorrelationId; }
+    public String        getApi2CorrelationId()     { return api2CorrelationId; }
 
     // ── Builder ───────────────────────────────────────────────────────────────
 
@@ -169,6 +193,22 @@ public final class TestCaseResult {
         public Builder mismatchDetails(String v)         { this.mismatchDetails        = v != null ? v : ""; return this; }
         public Builder mismatches(List<Mismatch> v)      { this.mismatches             = v != null ? v : Collections.emptyList(); return this; }
         public Builder alternateFundAudits(List<AlternateFundAudit> v) { this.alternateFundAudits = v != null ? v : Collections.emptyList(); return this; }
+
+        private String invalidField = "";
+        private String invalidReason = "";
+        private String api1CorrelationId = "";
+        private String api2CorrelationId = "";
+
+        /** Marks the row INVALID_TEST_DATA (no API call was made). */
+        public Builder invalidTestData(String field, String reason) {
+            this.executionStatus = "INVALID_TEST_DATA";
+            this.comparisonResult = "N/A";
+            this.invalidField = field != null ? field : "";
+            this.invalidReason = reason != null ? reason : "";
+            return this;
+        }
+        public Builder api1CorrelationId(String v) { this.api1CorrelationId = v != null ? v : ""; return this; }
+        public Builder api2CorrelationId(String v) { this.api2CorrelationId = v != null ? v : ""; return this; }
 
         public TestCaseResult build() { return new TestCaseResult(this); }
     }

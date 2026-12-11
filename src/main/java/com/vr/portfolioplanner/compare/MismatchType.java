@@ -68,7 +68,12 @@ public enum MismatchType {
      * required data (a live fetch, or reference data such as a prohibited
      * category list) is unavailable. Never treated as a PASS.
      */
-    ALTERNATE_FUND_DATA_UNAVAILABLE;
+    ALTERNATE_FUND_DATA_UNAVAILABLE,
+    /**
+     * A single response contains the same {@code plan_id} on more than one fund record. The
+     * funds cannot be matched one-to-one, so the duplicate is reported rather than silently collapsed.
+     */
+    DUPLICATE_PLAN_ID;
 
     /**
      * Returns {@code true} when this type contributes to a FAIL verdict.

@@ -99,6 +99,12 @@ public final class Api2Client {
 
             ApiResponse ar = ApiResponse.of("API-2", response, requestTimestamp);
             log.info("API-2 completed — {}", ar);
+            if (!ar.isSuccess()) {
+                log.warn("API-2 non-2xx — status={} elapsed={}ms correlationId={} body={}",
+                    ar.getStatusCode(), ar.getResponseTimeMs(),
+                    ar.getCorrelationId().isEmpty() ? "(none)" : ar.getCorrelationId(),
+                    LogSanitizer.bounded(ar.getResponseBody(), 500));
+            }
             return ar;
 
         } catch (Exception e) {
@@ -107,4 +113,7 @@ public final class Api2Client {
             return ApiResponse.ofError("API-2", elapsed, e, requestTimestamp);
         }
     }
+
+    /** Full endpoint URL this client posts to (for diagnostics). */
+    public String getFullUrl() { return fullUrl; }
 }

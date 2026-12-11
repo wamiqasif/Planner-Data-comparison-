@@ -27,6 +27,11 @@ public final class AlternateFundAudit {
     private final RuleResult rule5;
     private final String     failedCondition;
     private final String     finalResult;
+    private final PairingStrategy pairingStrategy;
+    private final String     gapApi;
+    private final String     gapField;
+    private final String     gapRule;
+    private final String     correctiveAction;
 
     private AlternateFundAudit(Builder b) {
         this.testCaseId        = b.testCaseId;
@@ -47,6 +52,11 @@ public final class AlternateFundAudit {
         this.rule5              = b.rule5;
         this.failedCondition   = b.failedCondition;
         this.finalResult       = b.finalResult;
+        this.pairingStrategy   = b.pairingStrategy;
+        this.gapApi            = b.gapApi;
+        this.gapField          = b.gapField;
+        this.gapRule           = b.gapRule;
+        this.correctiveAction  = b.correctiveAction;
     }
 
     public String     getTestCaseId()        { return testCaseId; }
@@ -67,6 +77,16 @@ public final class AlternateFundAudit {
     public RuleResult getRule5()             { return rule5; }
     public String     getFailedCondition()   { return failedCondition; }
     public String     getFinalResult()       { return finalResult; }
+    /** {@code null} for rows that never formed a pair (ambiguous / data-gap). */
+    public PairingStrategy getPairingStrategy() { return pairingStrategy; }
+    /** Data-gap detail: which API's data is affected ("API-1", "API-2", "API-1/API-2"); blank when not a gap. */
+    public String     getGapApi()            { return gapApi; }
+    /** Data-gap detail: the exact missing field / configuration value. */
+    public String     getGapField()          { return gapField; }
+    /** Data-gap detail: the pairing step or business rule that could not be evaluated. */
+    public String     getGapRule()           { return gapRule; }
+    /** Data-gap detail: what to do to close the gap. */
+    public String     getCorrectiveAction()  { return correctiveAction; }
 
     /** Whether this row belongs in the "Data Gaps" report. */
     public boolean isDataGap() {
@@ -100,6 +120,11 @@ public final class AlternateFundAudit {
         private RuleResult rule5;
         private String     failedCondition = "";
         private String     finalResult;
+        private PairingStrategy pairingStrategy;
+        private String     gapApi = "";
+        private String     gapField = "";
+        private String     gapRule = "";
+        private String     correctiveAction = "";
 
         private Builder(String testCaseId) { this.testCaseId = testCaseId; }
 
@@ -123,6 +148,12 @@ public final class AlternateFundAudit {
         }
         public Builder failedCondition(String v) { this.failedCondition = v != null ? v : ""; return this; }
         public Builder finalResult(String v)     { this.finalResult = v; return this; }
+        public Builder pairingStrategy(PairingStrategy v) { this.pairingStrategy = v; return this; }
+        public Builder gap(String api, String field, String rule, String correctiveAction) {
+            this.gapApi = api != null ? api : ""; this.gapField = field != null ? field : "";
+            this.gapRule = rule != null ? rule : ""; this.correctiveAction = correctiveAction != null ? correctiveAction : "";
+            return this;
+        }
 
         public AlternateFundAudit build() { return new AlternateFundAudit(this); }
     }

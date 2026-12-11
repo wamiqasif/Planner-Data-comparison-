@@ -48,7 +48,8 @@ public final class ValueComparator {
     /**
      * Compares two {@link BigDecimal} values within an absolute {@code tolerance}.
      * <ul>
-     *   <li>If {@code |a − b| ≤ tolerance} → equal (empty Optional).</li>
+     *   <li>If {@code |a − b| ≤ tolerance} → equal (empty Optional). The bound is <b>inclusive</b>
+ *       and the arithmetic is exact {@link BigDecimal}, so no floating-point error is introduced.</li>
      *   <li>If one side is null but not the other → {@link MismatchType#TYPE_MISMATCH}.</li>
      *   <li>If {@code |a − b| > tolerance} → {@link MismatchType#BUSINESS_VALUE_MISMATCH}.</li>
      * </ul>
@@ -77,8 +78,9 @@ public final class ValueComparator {
             .api2Value(b.toPlainString())
             .difference(diff.toPlainString())
             .tolerance(tolerance.toPlainString())
-            .message("Values differ by " + diff.toPlainString()
-                     + " (tolerance: " + tolerance.toPlainString() + ")")
+            .message("FAIL: expected(API-1)=" + a.toPlainString() + " actual(API-2)=" + b.toPlainString()
+                     + " |difference|=" + diff.toPlainString() + " > tolerance " + tolerance.toPlainString()
+                     + " (comparison is inclusive: difference <= tolerance passes)")
             .build());
     }
 

@@ -15,6 +15,8 @@ public final class TestData {
     // ------------------------------------------------------------------
     // Identification
     // ------------------------------------------------------------------
+    /** Set when an Excel cell could not be parsed; the row is then INVALID_TEST_DATA and is never sent. */
+    private String invalidReason;
     private String testCaseId;
     private String execute;
     private String description;
@@ -161,4 +163,8 @@ public final class TestData {
     public void setApi2UserId(long v)             { this.api2UserId = v; }
     public void setApi2InvestorId(long v)         { this.api2InvestorId = v; }
     public void setApi2NextFinancialYear(int v)   { this.api2NextFinancialYear = v; }
+
+    public String getInvalidReason() { return invalidReason; }
+    public boolean hasInvalidInput()  { return invalidReason != null; }
+    public void setInvalidReason(String v) { this.invalidReason = v; }
 }

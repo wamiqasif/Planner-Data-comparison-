@@ -140,14 +140,14 @@ public final class Api2FormDataPayloadBuilder {
 
     private static void requireNonBlank(String value, String field) {
         if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException(
+            throw new InvalidTestDataException(
                 "API-2 payload: required field '" + field + "' is blank or null");
         }
     }
 
     private static void requirePositive(long value, String field) {
         if (value <= 0) {
-            throw new IllegalArgumentException(
+            throw new InvalidTestDataException(
                 "API-2 payload: field '" + field + "' must be > 0, got: " + value);
         }
     }

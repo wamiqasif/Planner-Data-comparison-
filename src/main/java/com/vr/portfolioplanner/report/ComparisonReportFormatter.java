@@ -61,6 +61,7 @@ public final class ComparisonReportFormatter {
         sb.append("PORTFOLIO PLANNER COMPARISON RESULT\n").append(LINE).append("\n");
         sb.append(String.format("Test Case        : %s%n", testCaseId));
         sb.append(String.format("Verdict          : %s%n", result.getVerdict()));
+        sb.append(String.format("Root cause       : %s%n", RootCause.classify(result.getVerdict(), result.getMismatches())));
         sb.append(String.format("API-1 Status     : %d  (%d ms)%n", api1Status, api1TimeMs));
         sb.append(String.format("API-2 Status     : %d  (%d ms)%n", api2Status, api2TimeMs));
 
@@ -133,6 +134,10 @@ public final class ComparisonReportFormatter {
             int api2Status,
             long api1TimeMs,
             long api2TimeMs) {
+
+        extentTest.info("<b>Root cause:</b> "
+            + RootCause.classify(result.getVerdict(), result.getMismatches())
+            + " &nbsp; <b>(all:</b> " + RootCause.allOf(result.getVerdict(), result.getMismatches()) + ")");
 
         // ── 1. API Execution node ────────────────────────────────────────────
         ExtentTest apiNode = extentTest.createNode("1. API Execution");
@@ -346,6 +351,7 @@ public final class ComparisonReportFormatter {
     /** Plain-text audit block for the console output. */
     private static String buildAuditConsoleBlock(AlternateFundAudit a) {
         StringBuilder sb = new StringBuilder();
+        sb.append(String.format("  Pairing strategy: %s%n", a.getPairingStrategy() != null ? a.getPairingStrategy() : "(none — unpaired)"));
         sb.append(String.format("  API-2 Original : %s - %s%n", nvl(a.getApi2PlanId()), nvl(a.getApi2FundName())));
         sb.append(String.format("  API-1 Alternate: %s - %s%n", nvl(a.getApi1PlanId()), nvl(a.getApi1FundName())));
         if (a.getApi1CategoryName() != null) {
@@ -367,6 +373,7 @@ public final class ComparisonReportFormatter {
     private static String buildAuditExtentBlock(AlternateFundAudit a) {
         StringBuilder sb = new StringBuilder();
         sb.append("<b>Match Type:</b> ").append(a.getMatchType()).append("<br>");
+        sb.append("<b>Pairing strategy:</b> ").append(a.getPairingStrategy() != null ? a.getPairingStrategy() : "(none — unpaired)").append("<br>");
         sb.append("<b>API-2 Original:</b> ").append(esc(nvl(a.getApi2PlanId()))).append(" - ")
           .append(esc(nvl(a.getApi2FundName()))).append("<br>");
         sb.append("<b>API-1 Alternate:</b> ").append(esc(nvl(a.getApi1PlanId()))).append(" - ")
@@ -429,6 +436,7 @@ public final class ComparisonReportFormatter {
             case ALTERNATE_FUND_REJECTED          -> "ALTERNATE FUND REJECTED";
             case ALTERNATE_FUND_PAIRING_AMBIGUOUS -> "ALTERNATE FUND PAIRING AMBIGUOUS";
             case ALTERNATE_FUND_DATA_UNAVAILABLE  -> "ALTERNATE FUND DATA UNAVAILABLE";
+            case DUPLICATE_PLAN_ID                -> "DUPLICATE / MISSING PLAN_ID";
         };
     }
 

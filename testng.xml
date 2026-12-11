@@ -24,6 +24,7 @@
         </groups>
         <classes>
             <class name="com.vr.portfolioplanner.config.ConfigReaderTest"/>
+            <class name="com.vr.portfolioplanner.config.Api1TokenProviderTest"/>
         </classes>
     </test>
 
@@ -48,6 +49,7 @@
         </groups>
         <classes>
             <class name="com.vr.portfolioplanner.payload.PayloadBuilderTest"/>
+            <class name="com.vr.portfolioplanner.payload.PayloadValidationTest"/>
         </classes>
     </test>
 
@@ -84,6 +86,7 @@
         </groups>
         <classes>
             <class name="com.vr.portfolioplanner.report.ReportingTest"/>
+            <class name="com.vr.portfolioplanner.report.RootCauseReportingTest"/>
         </classes>
     </test>
 
@@ -98,6 +101,9 @@
             <class name="com.vr.portfolioplanner.compare.ComparatorTest"/>
             <class name="com.vr.portfolioplanner.compare.FundMatchingScaleTest"/>
             <class name="com.vr.portfolioplanner.compare.SerialFallbackMatchingTest"/>
+            <class name="com.vr.portfolioplanner.compare.AlternatePairingRegressionTest"/>
+            <class name="com.vr.portfolioplanner.compare.NumericToleranceTest"/>
+            <class name="com.vr.portfolioplanner.altfund.BusinessRuleTest"/>
         </classes>
     </test>
 

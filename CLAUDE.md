@@ -50,6 +50,8 @@ This bypasses `testng.xml` group wiring, so it only reliably works for the plain
 tests, not for `ApiComparisonTest` (which is entirely data-provider driven from Excel — there is no
 per-row test method to target by name; filter rows in the Excel fixture's `Execute` column instead).
 
+To run a handful of rows without touching the Excel fixture: `mvn test -Dgroups=api-comparison -Dtc.ids=TC_00004,TC_03145`.
+
 The `api-comparison` group runs against `data-provider-thread-count="5"` (set at the `<suite>`
 level in `testng.xml`) — up to 5 rows execute concurrently, each row calling API-1 then API-2
 sequentially before moving on.
@@ -62,10 +64,17 @@ is set) → `config-local.properties` (git-ignored, developer-local) → `config
 names are the property key uppercased with dots replaced by underscores (e.g. `api1.cookie` →
 `API1_COOKIE`).
 
-API-1 authenticates via session cookie only (`api1.cookie` / `API1_COOKIE`) — no Authorization
-header. API-2 needs `api2.authorization`, `api2.auth.token`, and `api2.json.api.key` (or their env
-var equivalents); never put real credentials in `config.properties` itself — use
-`config-local.properties` or env vars.
+API-1 authenticates with a JWT: `Api1TokenProvider` POSTs `api1.login.url` (→ `token`), then
+`api1.token.url` with `Auth-Token: <token>` (→ `access_token`), and every planner call sends
+`Authorization: Bearer <access_token>` (cached, refreshed before `exp`, re-fetched once on a 401).
+Any failure throws `AuthenticationSetupException` naming the failing step (`CREDENTIALS_MISSING`,
+`LOGIN_FAILED`, `LOGIN_TOKEN_MISSING`, `TOKEN_CREATE_FAILED`, `ACCESS_TOKEN_MISSING`) — the row is then
+reported `API_EXECUTION_ERROR` and no request is sent without a token. Needs `api1.login.username` /
+`api1.login.password` / `api1.login.authorization` / `api1.login.json.api.key`. `HeaderManager.getApi1BaseHeaders()`
+is the offline-safe subset (no Authorization); `getApi1Headers()` adds the token.
+API-2 needs `api2.authorization`, `api2.auth.token`, and `api2.json.api.key` (or their env
+var equivalents). **All credentials live in `config-local.properties` (git-ignored) or env vars — never in
+`config.properties`**, which is tracked. API-2's token expires: a 401 from API-2 on every row means refresh it.
 
 **Gotcha:** the descriptive comment block above `api1.base.url` / `api1.endpoint` in
 `config.properties` documents an older route (`qaappapi.valueresearch.in/api/v1/planner/generate`).
@@ -104,7 +113,9 @@ those directly rather than trusting the comment.
    (does not fail the row); every other `MismatchType` does.
 
    Funds left unmatched by `plan_id` are **not** automatically `MISSING_FIELD`/`EXTRA_FIELD` — see
-   **Alternate-fund validation** below.
+   **Alternate-fund validation** below. A response that repeats a `plan_id` (or has a fund with none) is
+   reported `DUPLICATE_PLAN_ID` instead of being collapsed silently. An HTTP 5xx/401/403 on either API is
+   ONE `API_EXECUTION_ERROR` (with the status class), not also a status mismatch + extraction failure.
 
 ### Alternate-fund validation (`altfund` package)
 
@@ -117,19 +128,37 @@ by `category_name` (fetched live via `FundDetailsClient`, `GET /api/v1/funds/{pl
 unmatched fund on either side cannot be uniquely paired and is reported `PAIRING_AMBIGUOUS`, never
 guessed.
 
+Pairing sequence: exact `plan_id` → unique `category_name` (`PairingStrategy.CATEGORY_MATCH`) → a category
+held by the *same number* (n>1) of orphans on both sides is paired one-to-one by original response order
+(`SERIAL_FALLBACK`) → anything else is `PAIRING_AMBIGUOUS` (unequal group sizes; one mismatch listing every
+candidate `plan_id`, one audit row per fund) or falls to `MISSING_FIELD`/`EXTRA_FIELD`. Funds that share *no*
+category are **not** paired just because totals match — the old cross-category positional fallback
+(`SERIAL_ALTERNATE_*`) is opt-in via `altfund.serial.fallback.across.categories=true` (default false).
+
 Once uniquely paired, the API-1 side is validated against 5 business rules using `FundOpinionClient`
 (`GET /api/v1/funds/fund-opinion-data/get-list?plan_id=...`, fields `opinion_type_id`,
-`is_analyst_pick`, `vr_rating`, `tag_name`) — API-2's fund is never rule-checked. Four of the five
+`is_analyst_pick`, `vr_rating`, `tag_name`) — API-2's fund is never rule-checked. Rule 3 (Index Fund) cannot be decided from `category_name` alone (an index fund is
+`Equity: Large Cap`): when the API-2 original's *name* says "Index" but its category does not, Rule 3 reports
+`REQUIRED_DATA_NOT_AVAILABLE` rather than `NOT_APPLICABLE`. A blank `tag_name` is "no tag" (not watchlisted);
+a non-blank one needs `WATCHLIST_TAG_VALUE`. Four of the five
 rules depend on reference data (prohibited category list, index-fund category list, "not-rated"
 exception list, exact watchlist `tag_name` value) that has no source anywhere in this repo yet; each
 is a currently-empty, extensible constant in `FundClassificationRules` — while empty, that rule
-reports `RuleOutcome.REQUIRED_DATA_NOT_AVAILABLE` rather than guessing PASS/FAIL. A pairing/rule
+reports `RuleOutcome.REQUIRED_DATA_NOT_AVAILABLE` rather than guessing PASS/FAIL (exception: Rule 2 with an empty
+prohibited list PASSes, with the reason text saying the list is unconfigured/"not effectively enforced"). A pairing/rule
 outcome of `REQUIRED_DATA_NOT_AVAILABLE` or `PAIRING_AMBIGUOUS` still fails the row (never silently
 PASS). Final `MatchType` values: `DIRECT_MATCH`, `ALTERNATE_MATCH`, `ALTERNATE_REJECTED`,
 `PAIRING_AMBIGUOUS`, `REQUIRED_DATA_NOT_AVAILABLE`. Every alternate-candidate fund produces an
 `AlternateFundAudit` row, reported in the Excel "Alternate Fund Validation" / "Data Gaps" sheets and
 an Extent report node.
-7. **Reporting** — results accumulate in `ResultCollector` as `TestCaseResult` objects; after the
+7. **Root cause** — every non-passing row gets one primary `RootCause` (`FRAMEWORK_ERROR`, `INVALID_TEST_DATA`,
+   `API_EXECUTION_ERROR`, `REQUIRED_DATA_NOT_AVAILABLE`, `PAIRING_AMBIGUOUS`, `ALTERNATE_FUND_REJECTED`,
+   `BUSINESS_VALUE_MISMATCH`, in that priority) plus the full set present. Excel Overall Summary counts
+   *unique test cases* per root cause and labels mismatch/audit counts as rows. Rows with missing/unparseable
+   input are `INVALID_TEST_DATA` (TestNG-skipped, never sent, listed in Data Gaps with field + corrective
+   action). Non-2xx/transport failures are also written, sanitized (`LogSanitizer`), to
+   `target/reports/api_error_diagnostics.csv`.
+8. **Reporting** — results accumulate in `ResultCollector` as `TestCaseResult` objects; after the
    suite, `ExcelResultWriter` writes `target/reports/API_Comparison_Result.xlsx` (Summary /
    Mismatch Details / Overall Summary sheets) and `ExtentReportManager` writes
    `target/reports/PortfolioPlanner_ExtentReport.html`. `ComparisonReportFormatter` builds the

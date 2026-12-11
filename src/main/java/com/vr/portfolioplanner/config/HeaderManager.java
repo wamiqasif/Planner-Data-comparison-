@@ -59,11 +59,10 @@ public final class HeaderManager {
     // -------------------------------------------------------------------------
 
     /**
-     * Returns an unmodifiable header map for API 1 POST calls.
-     * API-1 sends {@code Authorization: Bearer <JWT>} (from {@link Api1TokenProvider}) plus the
-     * optional session cookie. The Authorization header is omitted if the token cannot be obtained.
+     * Headers for API 1 that need no network call: Content-Type, Accept and the optional session
+     * cookie. {@link #getApi1Headers()} adds the {@code Authorization} header on top of these.
      */
-    public Map<String, String> getApi1Headers() {
+    public Map<String, String> getApi1BaseHeaders() {
         Map<String, String> h = new LinkedHashMap<>();
 
         h.put("Content-Type", "application/json");
@@ -72,12 +71,23 @@ public final class HeaderManager {
         // Cookie — from api1.cookie property or API1_COOKIE env var
         addCredentialHeader(h, "Cookie", "api1.cookie");
 
-        // JWT — obtained via login → access_token creation (cached, refreshed before expiry)
-        Api1TokenProvider.getInstance().getAccessToken().ifPresent(jwt ->
-            h.put("Authorization", config.get("api1.auth.scheme", "Bearer") + " " + jwt));
+        log.debug("API1 base headers assembled: {} key(s) — {}", h.size(), describeKeys(h));
+        return Collections.unmodifiableMap(h);
+    }
 
-        log.debug("API1 headers assembled: {} key(s) — {}",
-            h.size(), describeKeys(h));
+    /**
+     * Returns an unmodifiable header map for API 1 POST calls, including
+     * {@code Authorization: Bearer <JWT>} from {@link Api1TokenProvider} (login → access_token,
+     * cached and refreshed before expiry).
+     *
+     * @throws AuthenticationSetupException when the token cannot be obtained — the request must not be
+     *         sent without it, or the row would fail with a misleading downstream 401
+     */
+    public Map<String, String> getApi1Headers() {
+        Map<String, String> h = new LinkedHashMap<>(getApi1BaseHeaders());
+        h.put("Authorization", Api1TokenProvider.getInstance().authorizationHeaderValue());
+
+        log.debug("API1 headers assembled: {} key(s) — {}", h.size(), describeKeys(h));
         return Collections.unmodifiableMap(h);
     }
 

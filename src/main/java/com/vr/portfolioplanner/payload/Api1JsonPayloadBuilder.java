@@ -151,12 +151,12 @@ public final class Api1JsonPayloadBuilder {
         boolean needLumpsum = "LUMPSUM".equalsIgnoreCase(txnOptions)
                            || "SIPLUMPSUM".equalsIgnoreCase(txnOptions);
         if (needMonthly && monthlyAmount <= 0) {
-            throw new IllegalArgumentException(
+            throw new InvalidTestDataException(
                 "API-1 payload: monthly_amount must be > 0 for txn_options=" + txnOptions
                 + ", got: " + monthlyAmount);
         }
         if (needLumpsum && lumpsumAmount <= 0) {
-            throw new IllegalArgumentException(
+            throw new InvalidTestDataException(
                 "API-1 payload: lumpsum_amount must be > 0 for txn_options=" + txnOptions
                 + ", got: " + lumpsumAmount);
         }
@@ -179,22 +179,22 @@ public final class Api1JsonPayloadBuilder {
     static void validateSpecialAmount(String goalType, long accumulatedAmount, long taxSavingAmount,
                                        long neededAnnualAmount, long startRegularIncome) {
         if (GOAL_REGULAR_INCOME.equalsIgnoreCase(goalType) && accumulatedAmount <= 0) {
-            throw new IllegalArgumentException(
+            throw new InvalidTestDataException(
                 "API-1 payload: accumulated_amount must be > 0 for goal_type=" + goalType
                 + ", got: " + accumulatedAmount);
         }
         if (GOAL_REGULAR_INCOME.equalsIgnoreCase(goalType) && neededAnnualAmount <= 0) {
-            throw new IllegalArgumentException(
+            throw new InvalidTestDataException(
                 "API-1 payload: needed_annual_amount must be > 0 for goal_type=" + goalType
                 + ", got: " + neededAnnualAmount);
         }
         if (GOAL_REGULAR_INCOME.equalsIgnoreCase(goalType) && startRegularIncome <= 0) {
-            throw new IllegalArgumentException(
+            throw new InvalidTestDataException(
                 "API-1 payload: start_regular_income must be > 0 for goal_type=" + goalType
                 + ", got: " + startRegularIncome);
         }
         if (GOAL_TAX_SAVINGS.equalsIgnoreCase(goalType) && taxSavingAmount <= 0) {
-            throw new IllegalArgumentException(
+            throw new InvalidTestDataException(
                 "API-1 payload: tax_saving_amount must be > 0 for goal_type=" + goalType
                 + ", got: " + taxSavingAmount);
         }
@@ -202,14 +202,14 @@ public final class Api1JsonPayloadBuilder {
 
     private static void requireNonBlank(String value, String field) {
         if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException(
+            throw new InvalidTestDataException(
                 "API-1 payload: required field '" + field + "' is blank or null");
         }
     }
 
     private static void requirePositive(long value, String field) {
         if (value <= 0) {
-            throw new IllegalArgumentException(
+            throw new InvalidTestDataException(
                 "API-1 payload: field '" + field + "' must be > 0, got: " + value);
         }
     }

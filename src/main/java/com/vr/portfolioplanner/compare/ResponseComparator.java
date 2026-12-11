@@ -78,13 +78,15 @@ public final class ResponseComparator {
         BigDecimal tolerance = readAmountTolerance();
         BigDecimal percentageTolerance = readPercentageTolerance();
 
-        // Step 1 — HTTP status
+        // Step 1 — HTTP status. A side whose HTTP failure is already reported is not reported a
+        // second time as "extraction failed" — one root cause, one mismatch.
+        boolean[] httpReported = {false, false};
         if (api1Response != null && api2Response != null) {
-            compareHttpStatus(testCaseId, api1Response, api2Response, mismatches);
+            httpReported = compareHttpStatus(testCaseId, api1Response, api2Response, mismatches);
         }
 
         // Step 2 — extraction sanity (stop early only when data is completely unusable)
-        if (!ext1.isExtractionSuccess()) {
+        if (!ext1.isExtractionSuccess() && !httpReported[0]) {
             mismatches.add(Mismatch.builder(testCaseId, MismatchType.API_EXECUTION_ERROR)
                 .fieldPath("api1.extraction")
                 .api1Value("(extraction failed)")
@@ -92,7 +94,7 @@ public final class ResponseComparator {
                 .message("API-1 response extraction failed: " + ext1.getExtractionError())
                 .build());
         }
-        if (!ext2.isExtractionSuccess()) {
+        if (!ext2.isExtractionSuccess() && !httpReported[1]) {
             mismatches.add(Mismatch.builder(testCaseId, MismatchType.API_EXECUTION_ERROR)
                 .fieldPath("api2.extraction")
                 .api1Value("(ok)")
@@ -136,7 +138,11 @@ public final class ResponseComparator {
     // Step 1 — HTTP status
     // -------------------------------------------------------------------------
 
-    private static void compareHttpStatus(
+    /**
+     * @return {@code [api1Reported, api2Reported]} — whether each side's HTTP failure has already
+     *         been recorded as a mismatch, so the caller does not add a second one for it
+     */
+    private static boolean[] compareHttpStatus(
             String testCaseId, ApiResponse api1, ApiResponse api2, List<Mismatch> mismatches) {
 
         boolean err1 = api1.isNetworkError();
@@ -147,21 +153,48 @@ public final class ResponseComparator {
                 .fieldPath("http.status")
                 .api1Value(err1 ? "NETWORK_ERROR" : String.valueOf(api1.getStatusCode()))
                 .api2Value(err2 ? "NETWORK_ERROR" : String.valueOf(api2.getStatusCode()))
-                .message("Network error: "
+                .message("Transport error (no HTTP response): "
                     + (err1 ? "API-1: " + api1.getErrorMessage() + " " : "")
                     + (err2 ? "API-2: " + api2.getErrorMessage() : ""))
                 .build());
-            return;
+            return new boolean[] {err1, err2};
         }
 
-        if (api1.getStatusCode() != api2.getStatusCode()) {
-            mismatches.add(Mismatch.builder(testCaseId, MismatchType.STATUS_MISMATCH)
+        if (api1.getStatusCode() == api2.getStatusCode()) return new boolean[] {false, false};
+
+        // A server error or an authentication failure on either side is an execution problem, not a
+        // business difference — report it as such, once, with the status class made explicit.
+        boolean exec1 = isExecutionFailure(api1.getStatusCode());
+        boolean exec2 = isExecutionFailure(api2.getStatusCode());
+        if (exec1 || exec2) {
+            mismatches.add(Mismatch.builder(testCaseId, MismatchType.API_EXECUTION_ERROR)
                 .fieldPath("http.status")
                 .api1Value(String.valueOf(api1.getStatusCode()))
                 .api2Value(String.valueOf(api2.getStatusCode()))
-                .message("HTTP status codes differ")
+                .message("HTTP status codes differ: "
+                    + (exec1 ? "API-1 " + describeStatus(api1.getStatusCode()) + " in " + api1.getResponseTimeMs() + "ms. " : "")
+                    + (exec2 ? "API-2 " + describeStatus(api2.getStatusCode()) + " in " + api2.getResponseTimeMs() + "ms. " : "")
+                    + "Business comparison not possible.")
                 .build());
+            return new boolean[] {exec1, exec2};
         }
+
+        mismatches.add(Mismatch.builder(testCaseId, MismatchType.STATUS_MISMATCH)
+            .fieldPath("http.status")
+            .api1Value(String.valueOf(api1.getStatusCode()))
+            .api2Value(String.valueOf(api2.getStatusCode()))
+            .message("HTTP status codes differ")
+            .build());
+        return new boolean[] {false, false};
+    }
+
+    private static boolean isExecutionFailure(int status) {
+        return status >= 500 || status == 401 || status == 403;
+    }
+
+    private static String describeStatus(int status) {
+        if (status >= 500) return "returned HTTP " + status + " (SERVER_ERROR)";
+        return "returned HTTP " + status + " (AUTHENTICATION_FAILURE)";
     }
 
     // -------------------------------------------------------------------------
@@ -195,6 +228,8 @@ public final class ResponseComparator {
         // mutated.
         Map<String, FundEntry> map1 = fundsByPlanId(funds1);
         Map<String, FundEntry> map2 = fundsByPlanId(funds2);
+        reportUnusablePlanIds(testCaseId, "API-1", funds1, mismatches);
+        reportUnusablePlanIds(testCaseId, "API-2", funds2, mismatches);
 
         Set<String> unmatched1 = new LinkedHashSet<>();
         for (String planId : map1.keySet()) if (!map2.containsKey(planId)) unmatched1.add(planId);
@@ -343,10 +378,38 @@ public final class ResponseComparator {
     // Helpers
     // -------------------------------------------------------------------------
 
+    /**
+     * A fund record whose {@code plan_id} is blank, or repeats an earlier record's, cannot take part in
+     * one-to-one matching. It is never dropped silently: it is reported, and only the first record per
+     * {@code plan_id} is used for matching so one fund can never be paired twice.
+     */
+    private static void reportUnusablePlanIds(
+            String testCaseId, String api, List<FundEntry> funds, List<Mismatch> mismatches) {
+        Set<String> seen = new LinkedHashSet<>();
+        int position = 0;
+        for (FundEntry f : funds) {
+            position++;
+            String id = f.getPlanId();
+            boolean first = id != null && seen.add(id);
+            if (id != null && first) continue;
+            boolean api1 = "API-1".equals(api);
+            String what = id == null
+                ? api + " fund record #" + position + " ('" + f.getPlanName() + "') has no plan_id and cannot be matched"
+                : api + " returned plan_id='" + id + "' more than once (record #" + position
+                    + ", '" + f.getPlanName() + "'); only the first record is matched";
+            mismatches.add(Mismatch.builder(testCaseId, MismatchType.DUPLICATE_PLAN_ID)
+                .fieldPath("funds_data.data[" + api.toLowerCase().replace("-", "") + ".record=" + position + "].plan_id")
+                .api1Value(api1 ? String.valueOf(id) : "(n/a)")
+                .api2Value(api1 ? "(n/a)" : String.valueOf(id))
+                .message(what)
+                .build());
+        }
+    }
+
     private static Map<String, FundEntry> fundsByPlanId(List<FundEntry> funds) {
         Map<String, FundEntry> map = new LinkedHashMap<>();
         for (FundEntry f : funds) {
-            if (f.getPlanId() != null) map.put(f.getPlanId(), f);
+            if (f.getPlanId() != null) map.putIfAbsent(f.getPlanId(), f);
         }
         return map;
     }

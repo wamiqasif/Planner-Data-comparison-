@@ -7,7 +7,11 @@ import com.vr.portfolioplanner.client.ApiResponse;
 import com.vr.portfolioplanner.compare.ComparisonResult;
 import com.vr.portfolioplanner.compare.MismatchType;
 import com.vr.portfolioplanner.compare.ResponseComparator;
+import com.vr.portfolioplanner.compare.Mismatch;
+import com.vr.portfolioplanner.config.AuthenticationSetupException;
 import com.vr.portfolioplanner.config.HeaderManager;
+import com.vr.portfolioplanner.payload.InvalidTestDataException;
+import org.testng.SkipException;
 import com.vr.portfolioplanner.excel.ExcelFixtureBootstrap;
 import com.vr.portfolioplanner.excel.ExcelReader;
 import com.vr.portfolioplanner.model.TestData;
@@ -32,6 +36,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -103,6 +108,8 @@ public class ApiComparisonTest {
         // ExtentReports
         ExtentReportManager.flush();
 
+        ApiErrorDiagnostics.write(Paths.get("target", "reports", "api_error_diagnostics.csv"));
+
         // Summary log
         long passed = ResultCollector.getAll().stream()
             .filter(r -> "PASS".equals(r.getExecutionStatus())).count();
@@ -127,7 +134,16 @@ public class ApiComparisonTest {
      */
     @DataProvider(name = "portfolioPlannerData", parallel = true)
     public Object[][] portfolioPlannerData() {
-        return READER.asDataProvider();
+        // Debugging aid: -Dtc.ids=TC_00004,TC_03145 runs only those rows (no edit to the Excel fixture needed).
+        String filter = System.getProperty("tc.ids", "").trim();
+        if (filter.isEmpty()) return READER.asDataProvider();
+        Set<String> wanted = java.util.Arrays.stream(filter.split(","))
+            .map(String::trim).filter(x -> !x.isEmpty()).collect(Collectors.toSet());
+        log.info("tc.ids filter active — running only {}", wanted);
+        return READER.getExecutableRows().stream()
+            .filter(td -> wanted.contains(td.getTestCaseId()))
+            .map(td -> new Object[]{td})
+            .toArray(Object[][]::new);
     }
 
     // -------------------------------------------------------------------------
@@ -162,6 +178,11 @@ public class ApiComparisonTest {
         ComparisonResult  compResult   = null;
 
         try {
+            // ── Step 2b: reject rows whose Excel cells could not be parsed ───
+            if (testData.hasInvalidInput()) {
+                throw new InvalidTestDataException(testData.getInvalidReason());
+            }
+
             // ── Step 3 & 4: build payloads ───────────────────────────────────
             api1Json   = Api1JsonPayloadBuilder.build(testData);
             api2Fields = Api2FormDataPayloadBuilder.build(testData);
@@ -169,8 +190,14 @@ public class ApiComparisonTest {
             HeaderManager hm = new HeaderManager();
 
             // ── Steps 5 & 6: call both APIs ──────────────────────────────────
-            api1Response = new Api1Client().post(api1Json,   hm.getApi1Headers());
-            api2Response = new Api2Client().post(api2Fields, hm.getApi2Headers());
+            Api1Client api1Client = new Api1Client();
+            Api2Client api2Client = new Api2Client();
+            api1Response = api1Client.post(api1Json,   hm.getApi1Headers());
+            api2Response = api2Client.post(api2Fields, hm.getApi2Headers());
+
+            // Every 5xx / auth failure / transport error is captured with its sanitized request.
+            ApiErrorDiagnostics.record(testCaseId, api1Client.getFullUrl(), api1Json, api1Response);
+            ApiErrorDiagnostics.record(testCaseId, api2Client.getFullUrl(), formatApi2Fields(api2Fields), api2Response);
 
             // ── Step 7: log HTTP layer ────────────────────────────────────────
             log.info("API-1 → HTTP {} in {} ms (body {} bytes)",
@@ -226,6 +253,8 @@ public class ApiComparisonTest {
               .api2Payload(formatApi2Fields(api2Fields))
               .api1ResponseBody(api1Response.getResponseBody())
               .api2ResponseBody(api2Response.getResponseBody())
+              .api1CorrelationId(api1Response.getCorrelationId())
+              .api2CorrelationId(api2Response.getCorrelationId())
               .api1FundCount(norm1.isExtractionSuccess() ? norm1.getFunds().size() : -1)
               .api2FundCount(norm2.isExtractionSuccess() ? norm2.getFunds().size() : -1)
               .matchedFundCount(matchedFunds)
@@ -256,6 +285,33 @@ public class ApiComparisonTest {
 
         } catch (AssertionError ae) {
             throw ae;
+
+        } catch (InvalidTestDataException e) {
+            // Bad input, not a framework or API problem: nothing was sent to either API.
+            rb.invalidTestData(e.getField(), e.getMessage())
+              .mismatchDetails("INVALID_TEST_DATA [" + e.getField() + "]: " + e.getMessage());
+            if (extentTest != null) extentTest.skip("INVALID_TEST_DATA [" + e.getField() + "]: " + e.getMessage());
+            log.warn("INVALID_TEST_DATA for {} — {} (no API call made)", testCaseId, e.getMessage());
+            throw new SkipException("INVALID_TEST_DATA " + testCaseId + ": " + e.getMessage());
+
+        } catch (AuthenticationSetupException e) {
+            // Authentication is broken: report that, once, rather than a misleading downstream result.
+            Mismatch authFailure = Mismatch.builder(testCaseId, MismatchType.API_EXECUTION_ERROR)
+                .fieldPath("api1.authentication")
+                .api1Value("AUTH_SETUP_FAILED").api2Value("(not called)")
+                .message(e.getMessage())
+                .build();
+            ComparisonResult authResult = new ComparisonResult(testCaseId, List.of(authFailure));
+            rb.executionStatus("FAIL")
+              .comparisonResult("FAIL")
+              .api1Payload(api1Json)
+              .api2Payload(formatApi2Fields(api2Fields))
+              .mismatchCount(1)
+              .mismatchDetails(ExcelResultWriter.formatMismatchDetails(authResult))
+              .mismatches(authResult.getMismatches());
+            if (extentTest != null) extentTest.fail(e.getMessage());
+            log.error("Authentication setup failed for {}: {}", testCaseId, e.getMessage());
+            Assert.fail(e.getMessage());
 
         } catch (Exception e) {
             rb.executionStatus("ERROR")

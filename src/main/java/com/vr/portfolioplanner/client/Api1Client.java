@@ -1,6 +1,7 @@
 package com.vr.portfolioplanner.client;
 
 import com.vr.portfolioplanner.config.Api1TokenProvider;
+import com.vr.portfolioplanner.config.AuthenticationSetupException;
 import com.vr.portfolioplanner.config.ConfigReader;
 import io.restassured.RestAssured;
 import io.restassured.config.HttpClientConfig;
@@ -72,7 +73,7 @@ public final class Api1Client {
      */
     public ApiResponse post(String jsonBody, Map<String, String> headers) {
         log.info("API-1 POST {} [payload={}B, headers={}]",
-            fullUrl, jsonBody.length(), headers.keySet());
+            fullUrl, jsonBody.length(), LogSanitizer.headers(headers));
 
         long startMs = System.currentTimeMillis();
         LocalDateTime requestTimestamp = LocalDateTime.now();
@@ -80,18 +81,29 @@ public final class Api1Client {
             Response response = send(jsonBody, headers);
 
             if (response.getStatusCode() == 401) {
-                log.warn("API-1 returned 401 — refreshing JWT and retrying once");
-                var fresh = Api1TokenProvider.getInstance().forceRefreshToken();
-                if (fresh.isPresent()) {
+                // A 401 means the request was rejected before any processing, so replaying it with a
+                // fresh token is safe. Only 401 is retried — never 5xx (a POST that may have had effects).
+                log.warn("API-1 attempt 1/2 → HTTP 401 — refreshing JWT and retrying once");
+                try {
+                    Api1TokenProvider.getInstance().forceRefreshToken();
                     Map<String, String> retryHeaders = new LinkedHashMap<>(headers);
-                    retryHeaders.put("Authorization",
-                        ConfigReader.getInstance().get("api1.auth.scheme", "Bearer") + " " + fresh.get());
+                    retryHeaders.put("Authorization", Api1TokenProvider.getInstance().authorizationHeaderValue());
                     response = send(jsonBody, retryHeaders);
+                    log.info("API-1 attempt 2/2 → HTTP {}", response.getStatusCode());
+                } catch (AuthenticationSetupException authFailure) {
+                    log.error("API-1 token refresh after 401 failed; keeping the original 401 response: {}",
+                        authFailure.getMessage());
                 }
             }
 
             ApiResponse ar = ApiResponse.of("API-1", response, requestTimestamp);
             log.info("API-1 completed — {}", ar);
+            if (!ar.isSuccess()) {
+                log.warn("API-1 non-2xx — status={} elapsed={}ms correlationId={} body={}",
+                    ar.getStatusCode(), ar.getResponseTimeMs(),
+                    ar.getCorrelationId().isEmpty() ? "(none)" : ar.getCorrelationId(),
+                    LogSanitizer.bounded(ar.getResponseBody(), 500));
+            }
             return ar;
 
         } catch (Exception e) {
@@ -100,6 +112,9 @@ public final class Api1Client {
             return ApiResponse.ofError("API-1", elapsed, e, requestTimestamp);
         }
     }
+
+    /** Full endpoint URL this client posts to (for diagnostics). */
+    public String getFullUrl() { return fullUrl; }
 
     private Response send(String jsonBody, Map<String, String> headers) {
         return RestAssured.given()

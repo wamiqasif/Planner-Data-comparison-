@@ -203,16 +203,18 @@ public class ConfigReaderTest {
     // -------------------------------------------------------------------------
 
     @Test(groups = "config",
-          description = "API1 headers: Content-Type, Accept always present; no Authorization invented")
+          description = "API1 base headers: Content-Type, Accept always present; Authorization is added only by getApi1Headers()")
     public void api1HeadersAreCorrect() {
         HeaderManager hm = new HeaderManager();
-        Map<String, String> headers = hm.getApi1Headers();
+        Map<String, String> headers = hm.getApi1BaseHeaders();
 
         log.info("API1 header keys: {}", headers.keySet());
         Assert.assertEquals(headers.get("Content-Type"), "application/json");
         Assert.assertEquals(headers.get("Accept"),       "application/json");
 
-        // API-1 uses a JWT obtained via login; present only when login credentials work
+        // Offline by design: the JWT Authorization header is added by getApi1Headers() (needs login)
+        Assert.assertFalse(headers.containsKey("Authorization"),
+            "base headers must never carry an Authorization header");
         if (headers.containsKey("Authorization")) {
             Assert.assertTrue(headers.get("Authorization").startsWith("Bearer "),
                 "API-1 Authorization must carry the JWT as a Bearer token");
@@ -279,7 +281,7 @@ public class ConfigReaderTest {
           description = "API1 Cookie header present when api1.cookie / API1_COOKIE is configured")
     public void api1CookieMappedWhenConfigured() {
         HeaderManager hm = new HeaderManager();
-        Map<String, String> headers = hm.getApi1Headers();
+        Map<String, String> headers = hm.getApi1BaseHeaders();
 
         log.info("API1 Cookie configured: {}", headers.containsKey("Cookie"));
 
@@ -294,7 +296,7 @@ public class ConfigReaderTest {
     public void headersAreImmutable() {
         HeaderManager hm = new HeaderManager();
         Assert.assertThrows(UnsupportedOperationException.class,
-                () -> hm.getApi1Headers().put("X-Test", "mutate-attempt"));
+                () -> hm.getApi1BaseHeaders().put("X-Test", "mutate-attempt"));
         Assert.assertThrows(UnsupportedOperationException.class,
                 () -> hm.getApi2Headers().put("X-Test", "mutate-attempt"));
         log.info("Both header maps correctly returned as unmodifiable");

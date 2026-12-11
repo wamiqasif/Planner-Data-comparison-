@@ -52,11 +52,13 @@ public final class ExcelResultWriter {
         "API1_Fund_Count", "API2_Fund_Count",
         "Matched_Funds", "Missing_Funds", "Extra_Funds",
         "Comparison_Result", "Mismatch_Count", "Normalization_Diffs",
-        "Mismatch_Details"
+        "Mismatch_Details",
+        "Root_Cause", "Root_Causes_All", "Pairing_Summary",
+        "API1_Correlation_Id", "API2_Correlation_Id"
     };
 
     private static final int[] SUMMARY_COL_WIDTHS = {
-        14, 60, 18, 18, 18, 24, 24, 24, 24, 60, 60, 16, 16, 16, 16, 16, 20, 16, 20, 80
+        14, 60, 18, 18, 18, 24, 24, 24, 24, 60, 60, 16, 16, 16, 16, 16, 20, 16, 20, 80, 28, 40, 60, 28, 28
     };
 
     // ── Sheet 2 column headers ───────────────────────────────────────────────
@@ -76,12 +78,16 @@ public final class ExcelResultWriter {
         "Match_Type", "API1_Alternate_Opinion_Type", "API1_Alternate_Is_Analyst_Pick",
         "API1_Alternate_VR_Rating", "API1_Alternate_Tag_Name", "API1_Alternate_Category_Name",
         "Rule_1_Result", "Rule_2_Result", "Rule_3_Result", "Rule_4_Result", "Rule_5_Result",
-        "Failed_Condition", "Final_Result"
+        "Failed_Condition", "Final_Result", "Pairing_Strategy"
     };
 
     private static final int[] ALT_FUND_COL_WIDTHS = {
-        14, 14, 40, 14, 40, 22, 14, 14, 14, 20, 30, 34, 34, 34, 34, 34, 60, 24
+        14, 14, 40, 14, 40, 22, 14, 14, 14, 20, 30, 34, 34, 34, 34, 34, 60, 24, 20
     };
+
+    /** Data Gaps = the alternate-fund columns plus what exactly is missing and how to close it. */
+    private static final String[] GAP_EXTRA_HEADERS = {"Gap_API", "Gap_Field", "Gap_Rule", "Corrective_Action"};
+    private static final int[]    GAP_EXTRA_WIDTHS  = {14, 40, 34, 70};
 
     private ExcelResultWriter() {}
 
@@ -151,6 +157,11 @@ public final class ExcelResultWriter {
             num(row, 17, r.getMismatchCount(),     s.numeric);
             num(row, 18, r.getNormalizationDiffCount(), s.numeric);
             str(row, 19, r.getMismatchDetails(),   s.wrap);
+            str(row, 20, r.getRootCause(),         resolveStatusStyle(r.getRootCause(), s));
+            str(row, 21, r.getRootCauseAll(),      s.wrap);
+            str(row, 22, pairingSummary(r),        s.wrap);
+            str(row, 23, r.getApi1CorrelationId(), s.plain);
+            str(row, 24, r.getApi2CorrelationId(), s.plain);
 
             long maxLines = maxLineCount(descriptionCell, r.getApi1ResponseBody(),
                 r.getApi2ResponseBody(), r.getMismatchDetails());
@@ -290,16 +301,37 @@ public final class ExcelResultWriter {
         for (int c = 0; c < ALT_FUND_HEADERS.length; c++) {
             cell(hdr, c, ALT_FUND_HEADERS[c], s.header);
         }
+        for (int c = 0; c < GAP_EXTRA_HEADERS.length; c++) {
+            cell(hdr, ALT_FUND_HEADERS.length + c, GAP_EXTRA_HEADERS[c], s.header);
+        }
 
         int rowIdx = 1;
         for (TestCaseResult r : results) {
+            // INVALID_TEST_DATA rows: no API call was made, so there is no audit row — record the gap directly.
+            if ("INVALID_TEST_DATA".equals(r.getExecutionStatus())) {
+                Row row = sheet.createRow(rowIdx++);
+                str(row, 0, r.getTestCaseId(), s.plain);
+                str(row, 5, "INVALID_TEST_DATA", s.plain);
+                str(row, 16, nvl(r.getInvalidReason()), s.wrap);
+                str(row, 17, "INVALID_TEST_DATA", s.warn);
+                str(row, 19, "Excel input", s.plain);
+                str(row, 20, nvl(r.getInvalidField()), s.wrap);
+                str(row, 21, "Required-field validation", s.wrap);
+                str(row, 22, "Correct the Excel row (no default is invented); the row was not sent to either API", s.wrap);
+            }
             for (AlternateFundAudit a : r.getAlternateFundAudits()) {
-                if (a.isDataGap()) writeAuditRow(sheet.createRow(rowIdx++), a, s);
+                if (!a.isDataGap()) continue;
+                Row row = sheet.createRow(rowIdx++);
+                writeAuditRow(row, a, s);
+                writeGapColumns(row, a, s);
             }
         }
 
         for (int c = 0; c < ALT_FUND_COL_WIDTHS.length; c++) {
             sheet.setColumnWidth(c, ALT_FUND_COL_WIDTHS[c] * 256);
+        }
+        for (int c = 0; c < GAP_EXTRA_WIDTHS.length; c++) {
+            sheet.setColumnWidth(ALT_FUND_HEADERS.length + c, GAP_EXTRA_WIDTHS[c] * 256);
         }
     }
 
@@ -324,6 +356,39 @@ public final class ExcelResultWriter {
         str(row, 15, ruleCell(a.getRule5()), s.wrap);
         str(row, 16, nvl(a.getFailedCondition()), s.wrap);
         str(row, 17, nvl(a.getFinalResult()), resultSt);
+        str(row, 18, a.getPairingStrategy() != null ? a.getPairingStrategy().name() : "", s.plain);
+    }
+
+    private static void writeGapColumns(Row row, AlternateFundAudit a, Styles s) {
+        str(row, 19, nvl(a.getGapApi()), s.plain);
+        str(row, 20, nvl(a.getGapField()), s.wrap);
+        str(row, 21, nvl(a.getGapRule()), s.wrap);
+        str(row, 22, nvl(a.getCorrectiveAction()), s.wrap);
+    }
+
+    /**
+     * "DIRECT_MATCH=4; CATEGORY_MATCH=1 [15800→16167 ✗]; SERIAL_FALLBACK=0" — every pair formed for the
+     * row with both plan IDs (API-2 original → API-1 alternate) and its business-rule outcome.
+     */
+    static String pairingSummary(TestCaseResult r) {
+        long accepted = r.getAlternateFundAudits().stream().filter(a -> a.getMatchType().isAcceptedMatch()).count();
+        long direct = Math.max(0, r.getMatchedFundCount() - accepted);
+        StringBuilder sb = new StringBuilder("DIRECT_MATCH=").append(direct);
+        for (com.vr.portfolioplanner.altfund.PairingStrategy st : new com.vr.portfolioplanner.altfund.PairingStrategy[] {
+                com.vr.portfolioplanner.altfund.PairingStrategy.CATEGORY_MATCH,
+                com.vr.portfolioplanner.altfund.PairingStrategy.SERIAL_FALLBACK}) {
+            List<AlternateFundAudit> pairs = r.getAlternateFundAudits().stream()
+                .filter(a -> a.getPairingStrategy() == st).collect(java.util.stream.Collectors.toList());
+            sb.append("; ").append(st).append('=').append(pairs.size());
+            if (!pairs.isEmpty()) {
+                sb.append(" [").append(pairs.stream()
+                    .map(a -> a.getApi2PlanId() + "→" + a.getApi1PlanId() + " " + a.getFinalResult())
+                    .collect(java.util.stream.Collectors.joining(", "))).append(']');
+            }
+        }
+        long unresolved = r.getAlternateFundAudits().stream().filter(a -> a.getPairingStrategy() == null).count();
+        if (unresolved > 0) sb.append("; UNPAIRED_AUDIT_ROWS=").append(unresolved);
+        return sb.toString();
     }
 
     private static String ruleCell(RuleResult r) { return r == null ? "" : r.toString(); }
@@ -338,6 +403,8 @@ public final class ExcelResultWriter {
         long totalTC    = results.size();
         long passedTC   = results.stream().filter(r -> "PASS".equals(r.getExecutionStatus())).count();
         long failedTC   = results.stream().filter(r -> "FAIL".equals(r.getExecutionStatus())).count();
+        long invalidTC  = results.stream().filter(r -> "INVALID_TEST_DATA".equals(r.getExecutionStatus())).count();
+        long errorTC    = results.stream().filter(r -> "ERROR".equals(r.getExecutionStatus())).count();
         long totalFunds = results.stream().mapToLong(r -> Math.max(0, r.getApi1FundCount())).sum();
         long matched    = results.stream().mapToLong(TestCaseResult::getMatchedFundCount).sum();
         long missing    = results.stream().mapToLong(TestCaseResult::getMissingFundCount).sum();
@@ -347,6 +414,9 @@ public final class ExcelResultWriter {
 
         List<AlternateFundAudit> allAudits = results.stream()
             .flatMap(r -> r.getAlternateFundAudits().stream()).collect(java.util.stream.Collectors.toList());
+        // Unique test cases (a TC with 3 ambiguous funds is ONE ambiguous test case, not 3).
+        long gapTC = results.stream().filter(r -> "INVALID_TEST_DATA".equals(r.getExecutionStatus())
+            || r.getAlternateFundAudits().stream().anyMatch(AlternateFundAudit::isDataGap)).count();
         long altMatched   = allAudits.stream().filter(a -> "PASS".equals(a.getFinalResult())).count();
         long altRejected  = allAudits.stream().filter(a -> "FAIL".equals(a.getFinalResult())).count();
         long altAmbiguous = allAudits.stream()
@@ -369,32 +439,49 @@ public final class ExcelResultWriter {
             {"Total Test Cases",           String.valueOf(totalTC)},
             {"Passed Test Cases",          String.valueOf(passedTC)},
             {"Failed Test Cases",          String.valueOf(failedTC)},
+            {"Invalid Test Data (not executed)", String.valueOf(invalidTC)},
+            {"Framework Errors (ERROR)",   String.valueOf(errorTC)},
+            {"-- Test cases by primary root cause (unique TCs) --", ""},
             {"Total Funds Compared (API-1)", String.valueOf(totalFunds)},
             {"Total Matched Funds",        String.valueOf(matched)},
             {"Total Missing Funds",        String.valueOf(missing)},
             {"Total Extra Funds",          String.valueOf(extra)},
-            {"Total Field Mismatches",     String.valueOf(mismatches)},
+            {"Total Mismatch ROWS (not test cases)", String.valueOf(mismatches)},
             {"Total Normalization Diffs",  String.valueOf(normDiffs)},
-            {"Total Alternate Matches",    String.valueOf(altMatched)},
-            {"Total Alternate Rejected",   String.valueOf(altRejected)},
-            {"Total Pairing Ambiguous",    String.valueOf(altAmbiguous)},
-            {"Total Data Gaps",            String.valueOf(altDataGaps)},
+            {"Alternate-fund audit rows: matched",   String.valueOf(altMatched)},
+            {"Alternate-fund audit rows: rejected",  String.valueOf(altRejected)},
+            {"Alternate-fund audit rows: ambiguous (per fund)", String.valueOf(altAmbiguous)},
+            {"Alternate-fund audit rows: data gaps (per fund, incl. ambiguous)", String.valueOf(altDataGaps)},
+            {"Test cases with a data gap (unique TCs)", String.valueOf(gapTC)},
             {"Total API Requests Fired",   String.valueOf(totalRequests)},
             {"Peak Requests/Second",       String.valueOf(peakReqPerSec)},
             {"Average Requests/Second",    String.format("%.2f", avgReqPerSec)},
         };
 
+        // Expand the "by primary root cause" marker row into one row per cause (unique test cases).
+        List<String[]> lines = new java.util.ArrayList<>();
+        for (int i = 1; i < data.length; i++) {
+            lines.add(data[i]);
+            if (data[i][0].startsWith("-- Test cases by primary root cause")) {
+                for (RootCause rc : RootCause.values()) {
+                    if (rc == RootCause.NONE) continue;
+                    long n = results.stream().filter(r -> rc.name().equals(r.getRootCause())).count();
+                    lines.add(new String[] {"  " + rc.name(), String.valueOf(n)});
+                }
+            }
+        }
+
         Row hdr = sheet.createRow(0);
         cell(hdr, 0, "Metric", s.header);
         cell(hdr, 1, "Value",  s.header);
 
-        for (int i = 1; i < data.length; i++) {
-            Row row = sheet.createRow(i);
-            str(row, 0, data[i][0], s.plain);
-            str(row, 1, data[i][1], s.plain);
+        for (int i = 0; i < lines.size(); i++) {
+            Row row = sheet.createRow(i + 1);
+            str(row, 0, lines.get(i)[0], s.plain);
+            str(row, 1, lines.get(i)[1], s.plain);
         }
 
-        sheet.setColumnWidth(0, 40 * 256);
+        sheet.setColumnWidth(0, 62 * 256);
         sheet.setColumnWidth(1, 20 * 256);
     }
 
@@ -467,6 +554,9 @@ public final class ExcelResultWriter {
         if ("PASS".equalsIgnoreCase(value)) return s.pass;
         if ("FAIL".equalsIgnoreCase(value)) return s.fail;
         if ("ERROR".equalsIgnoreCase(value)) return s.warn;
+        if ("INVALID_TEST_DATA".equalsIgnoreCase(value)) return s.warn;
+        if ("FRAMEWORK_ERROR".equalsIgnoreCase(value)) return s.fail;
+        if ("API_EXECUTION_ERROR".equalsIgnoreCase(value)) return s.fail;
         if ("REQUIRED_DATA_NOT_AVAILABLE".equalsIgnoreCase(value)) return s.warn;
         if ("PAIRING_AMBIGUOUS".equalsIgnoreCase(value)) return s.warn;
         return s.plain;

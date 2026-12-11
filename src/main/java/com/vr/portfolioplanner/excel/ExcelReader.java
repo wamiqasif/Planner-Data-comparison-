@@ -219,6 +219,17 @@ public final class ExcelReader {
         td.setTestCaseId(        str(row, idx, "TestCaseID",              rowNum));
         td.setExecute(           str(row, idx, "Execute",                 rowNum));
         td.setDescription(       str(row, idx, "Description",             rowNum));
+        try {
+            fillPayloadFields(td, row, idx, rowNum);
+        } catch (IllegalArgumentException e) {
+            // One malformed cell must not abort loading of the other thousands of rows.
+            td.setInvalidReason(e.getMessage());
+            log.warn("Row {} ({}) has invalid input: {}", rowNum + 1, td.getTestCaseId(), e.getMessage());
+        }
+        return td;
+    }
+
+    private void fillPayloadFields(TestData td, Row row, Map<String, Integer> idx, int rowNum) {
         td.setGoalType(          str(row, idx, "goal_type",               rowNum));
         td.setTxnOptions(        str(row, idx, "txn_options",             rowNum));
         td.setDurationType(      str(row, idx, "duration_type",           rowNum));
@@ -239,7 +250,6 @@ public final class ExcelReader {
         td.setApi2UserId(        getLong(row, idx, "api2_user_id",        rowNum));
         td.setApi2InvestorId(    getLong(row, idx, "api2_investor_id",    rowNum));
         td.setApi2NextFinancialYear(getInt(row, idx, "api2_next_financial_year", rowNum));
-        return td;
     }
 
     // ------------------------------------------------------------------

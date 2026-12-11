@@ -37,6 +37,17 @@ import java.util.Set;
 public class FundMatchingScaleTest {
 
     private static final Logger log = LoggerFactory.getLogger(FundMatchingScaleTest.class);
+    /** These suites cover the legacy, opt-in cross-category serial fallback. */
+    @org.testng.annotations.BeforeClass(alwaysRun = true)
+    public void enableLegacyCrossCategorySerialFallback() {
+        com.vr.portfolioplanner.altfund.AlternateFundValidator.setCrossCategorySerialFallbackForTest(true);
+    }
+
+    @org.testng.annotations.AfterClass(alwaysRun = true)
+    public void restoreCrossCategorySerialFallback() {
+        com.vr.portfolioplanner.altfund.AlternateFundValidator.setCrossCategorySerialFallbackForTest(null);
+    }
+
     private static final String TC = "TC_SCALE";
 
     // =========================================================================
@@ -261,8 +272,11 @@ public class FundMatchingScaleTest {
 
             Assert.assertTrue(result.isFailed(), "equal totals must not force a PASS when funds are genuinely unmatched");
             Assert.assertTrue(result.getByType(MismatchType.COUNT_MISMATCH).isEmpty(), "totals really are equal");
-            Assert.assertEquals(result.getByType(MismatchType.ALTERNATE_FUND_PAIRING_AMBIGUOUS).size(), 3,
-                "R1, R2, O1 must all be reported ambiguous");
+            Assert.assertEquals(result.getByType(MismatchType.ALTERNATE_FUND_PAIRING_AMBIGUOUS).size(), 1,
+                "the R1/R2/O1 group is ONE ambiguity (one mismatch)");
+            Assert.assertEquals(result.getAlternateFundAudits().stream()
+                    .filter(a -> a.getMatchType() == MatchType.PAIRING_AMBIGUOUS).count(), 3,
+                "R1, R2, O1 must each still be classified (one audit row per fund)");
             List<String> missingPlanIds = result.getByType(MismatchType.MISSING_FIELD).stream()
                 .map(Mismatch::getPlanId).toList();
             List<String> extraPlanIds = result.getByType(MismatchType.EXTRA_FIELD).stream()
@@ -323,7 +337,7 @@ public class FundMatchingScaleTest {
         try {
             ComparisonResult result = ResponseComparator.compare(TC, response(funds1), response(funds2));
 
-            Assert.assertEquals(result.getByType(MismatchType.ALTERNATE_FUND_PAIRING_AMBIGUOUS).size(), 3);
+            Assert.assertEquals(result.getByType(MismatchType.ALTERNATE_FUND_PAIRING_AMBIGUOUS).size(), 1);
             Assert.assertEquals(result.getAlternateFundAudits().size(), 3);
             Assert.assertTrue(result.getAlternateFundAudits().stream()
                 .allMatch(a -> a.getMatchType() == MatchType.PAIRING_AMBIGUOUS));

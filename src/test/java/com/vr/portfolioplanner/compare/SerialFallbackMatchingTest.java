@@ -36,6 +36,17 @@ import java.util.Map;
 public class SerialFallbackMatchingTest {
 
     private static final Logger log = LoggerFactory.getLogger(SerialFallbackMatchingTest.class);
+    /** These suites cover the legacy, opt-in cross-category serial fallback. */
+    @org.testng.annotations.BeforeClass(alwaysRun = true)
+    public void enableLegacyCrossCategorySerialFallback() {
+        com.vr.portfolioplanner.altfund.AlternateFundValidator.setCrossCategorySerialFallbackForTest(true);
+    }
+
+    @org.testng.annotations.AfterClass(alwaysRun = true)
+    public void restoreCrossCategorySerialFallback() {
+        com.vr.portfolioplanner.altfund.AlternateFundValidator.setCrossCategorySerialFallbackForTest(null);
+    }
+
     private static final String TC = "TC_SERIAL";
 
     // =========================================================================

@@ -620,7 +620,7 @@ public class ComparatorTest {
 
     @Test(groups = "compare",
           description = "2 API-1 orphans share one category_name against 1 API-2 orphan → pairing "
-                       + "cannot be uniquely resolved → PAIRING_AMBIGUOUS for all 3, never guessed")
+                       + "cannot be uniquely resolved → PAIRING_AMBIGUOUS (one mismatch, 3 audit rows), never guessed")
     public void alternateFund_ambiguousPairing_multipleCandidatesShareCategory() {
         ExtractedResponse r1 = response("API-1", "success",
             List.of(
@@ -639,8 +639,11 @@ public class ComparatorTest {
             ComparisonResult result = ResponseComparator.compare(TC, r1, r2);
 
             Assert.assertTrue(result.isFailed());
-            Assert.assertEquals(result.getByType(MismatchType.ALTERNATE_FUND_PAIRING_AMBIGUOUS).size(), 3,
-                "All 3 candidates sharing the category must be flagged ambiguous");
+            Assert.assertEquals(result.getByType(MismatchType.ALTERNATE_FUND_PAIRING_AMBIGUOUS).size(), 1,
+                "One root cause (one ambiguous category group) must be ONE mismatch, not one per fund");
+            String msg = result.getByType(MismatchType.ALTERNATE_FUND_PAIRING_AMBIGUOUS).get(0).getMessage();
+            Assert.assertTrue(msg.contains("R1") && msg.contains("R2") && msg.contains("O1") && msg.contains("Large Cap"),
+                "ambiguity message must list every candidate plan_id and the category: " + msg);
             Assert.assertTrue(result.getByType(MismatchType.MISSING_FIELD).isEmpty());
             Assert.assertTrue(result.getByType(MismatchType.EXTRA_FIELD).isEmpty());
             Assert.assertEquals(result.getAlternateFundAudits().size(), 3);
@@ -694,6 +697,7 @@ public class ComparatorTest {
             "P9", FundDetailsSnapshot.found("P9", "Mid Cap")));
         FundOpinionClient.primeForTest(Map.of(
             "P1", FundOpinionSnapshot.found("P1", 1, false, 4, null)));
+        com.vr.portfolioplanner.altfund.AlternateFundValidator.setCrossCategorySerialFallbackForTest(true); // legacy opt-in
         try {
             ComparisonResult result = ResponseComparator.compare(TC, r1, r2);
 
@@ -708,6 +712,7 @@ public class ComparatorTest {
             Assert.assertEquals(audit.getApi2PlanId(), "P9");
             log.info("Alternate fund (no category match, serial fallback): {}", result);
         } finally {
+            com.vr.portfolioplanner.altfund.AlternateFundValidator.setCrossCategorySerialFallbackForTest(null);
             FundOpinionClient.resetForTest();
             FundDetailsClient.resetForTest();
         }

@@ -26,5 +26,15 @@ final class FundClassificationRules {
     /** Rule 5 — the exact {@code tag_name} value meaning "watchlisted". Not established yet. */
     static final String WATCHLIST_TAG_VALUE = null;
 
+    /**
+     * The three reference values the rules depend on, bundled so tests can exercise every rule branch
+     * with illustrative values without touching the (deliberately unconfigured) production constants.
+     */
+    record Config(Set<String> prohibitedCategoryNames, Set<String> notRatedCategoryNames, String watchlistTagValue) {
+        /** What production runs with: the constants above. */
+        static final Config DEFAULT =
+            new Config(PROHIBITED_CATEGORY_NAMES, NOT_RATED_CATEGORY_NAMES, WATCHLIST_TAG_VALUE);
+    }
+
     private FundClassificationRules() {}
 }
